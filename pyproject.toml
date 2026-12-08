@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=65.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "reelvault"
+version = "1.0.0"
+description = "Project-based DIT footage offload & checksum verification studio (xxHash, MD5, BLAKE3, ASC MHL v2.0, DaVinci Resolve post-actions)"
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [{ name = "ambustion" }]
+dependencies = [
+    "PySide6>=6.6.0",
+    "psutil>=5.9.0",
+    "xxhash>=3.4.0",
+    "blake3>=0.4.0",
+]
+
+[project.scripts]
+reelvault = "main:main"
+
+[project.gui-scripts]
+reelvault-gui = "main:main"
+
+[tool.setuptools]
+py-modules = ["main"]
+packages = ["core", "ui", "scripts"]
+
+[tool.setuptools.package-data]
+scripts = ["*.py"]
