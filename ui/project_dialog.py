@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import copy
+import os
+import sys
 from pathlib import Path
 from typing import List, Optional
 
@@ -38,7 +40,9 @@ from core.hashing import HASH_ALGORITHMS
 from core.models import (
     ActionScope,
     ActionTrigger,
+    DEFAULT_CUSTOM_TEMPLATE,
     DestinationConfig,
+    EXACT_SOURCE_TEMPLATE,
     PostActionConfig,
     ProjectConfig,
     VerificationOrder,
@@ -63,7 +67,9 @@ class DestinationEditorDialog(QDialog):
 
         path_row = QHBoxLayout()
         self.path_edit = QLineEdit(self._dest.path)
-        self.path_edit.setPlaceholderText("e.g. D:\\Offloads or G:\\")
+        self.path_edit.setPlaceholderText(
+            "e.g. /Volumes/RAID_A/Offloads" if sys.platform == "darwin" else "e.g. D:\\Offloads or G:\\"
+        )
         self.path_edit.textChanged.connect(self._update_space_info)
         browse_btn = QPushButton("Browse...")
         browse_btn.clicked.connect(self._browse)
@@ -124,7 +130,7 @@ class DestinationEditorDialog(QDialog):
             self.space_lbl.setText("Drive/path currently not mounted or reachable.")
         else:
             total, used, free = usage
-            self.space_lbl.setStyleSheet("color: #22c55e; font-size: 12px;")
+            self.space_lbl.setStyleSheet("color: #34d399; font-size: 12px;")
             self.space_lbl.setText(
                 f"Online — {format_bytes(free)} free of {format_bytes(total)} ({format_bytes(used)} used)"
             )
@@ -329,17 +335,50 @@ class ProjectSettingsDialog(QDialog):
         form.addWidget(self.cam_edit, 2, 3)
         layout.addWidget(meta_box)
 
-        # Folder Naming Template
-        tpl_box = QGroupBox("Destination Folder Naming Template (Camera Original Filenames Are Never Renamed)")
+        # Folder Naming Mode (Default: exact source folder name)
+        tpl_box = QGroupBox("Destination Folder Naming (Original Files Are Never Renamed)")
         tpl_layout = QVBoxLayout(tpl_box)
         tpl_layout.setSpacing(8)
 
-        self.template_edit = QLineEdit(self._project.folder_template)
-        self.template_edit.setPlaceholderText("{project}/{shoot_date}/{day}/{camera}_{roll}")
-        tpl_layout.addWidget(self.template_edit)
+        is_exact_mode = (self._project.folder_template or "").strip() in ("", EXACT_SOURCE_TEMPLATE)
+        initial_custom = (
+            DEFAULT_CUSTOM_TEMPLATE if is_exact_mode else self._project.folder_template.strip()
+        )
 
-        for field in (self.name_edit, self.code_edit, self.dit_edit, self.day_edit, self.cam_edit, self.template_edit):
-            field.textChanged.connect(self._refresh_template_preview)
+        self.folder_mode_group = QButtonGroup(self)
+        self.rb_exact_folder = QRadioButton(
+            "Keep exact source folder name (Default) — Copy selected folder directly using its exact name"
+        )
+        self.rb_exact_folder.setStyleSheet("font-weight: 700; color: #faf6ee;")
+        self.rb_custom_template = QRadioButton(
+            "Organize with custom folder naming template (project / date / camera subfolders)"
+        )
+        self.folder_mode_group.addButton(self.rb_exact_folder)
+        self.folder_mode_group.addButton(self.rb_custom_template)
+        self.rb_exact_folder.setChecked(is_exact_mode)
+        self.rb_custom_template.setChecked(not is_exact_mode)
+
+        tpl_layout.addWidget(self.rb_exact_folder)
+        tpl_layout.addWidget(self.rb_custom_template)
+
+        # Custom template controls (enabled/shown when custom template mode is selected)
+        self.custom_tpl_container = QWidget()
+        custom_layout = QVBoxLayout(self.custom_tpl_container)
+        custom_layout.setContentsMargins(20, 4, 0, 0)
+        custom_layout.setSpacing(8)
+
+        tpl_input_row = QHBoxLayout()
+        self.template_edit = QLineEdit(initial_custom)
+        self.template_edit.setPlaceholderText(DEFAULT_CUSTOM_TEMPLATE)
+        tpl_input_row.addWidget(self.template_edit, 1)
+
+        card_preset_btn = QPushButton("Camera Card Preset")
+        card_preset_btn.setToolTip(f"Reset to {DEFAULT_CUSTOM_TEMPLATE}")
+        card_preset_btn.clicked.connect(
+            lambda: self.template_edit.setText(DEFAULT_CUSTOM_TEMPLATE)
+        )
+        tpl_input_row.addWidget(card_preset_btn)
+        custom_layout.addLayout(tpl_input_row)
 
         # Clickable token chips
         chip_grid = QGridLayout()
@@ -351,7 +390,14 @@ class ProjectSettingsDialog(QDialog):
             btn.setToolTip(desc)
             btn.clicked.connect(lambda _checked=False, t=tok: self._insert_token(t))
             chip_grid.addWidget(btn, idx // cols, idx % cols)
-        tpl_layout.addLayout(chip_grid)
+        custom_layout.addLayout(chip_grid)
+
+        self.custom_tpl_container.setVisible(not is_exact_mode)
+        tpl_layout.addWidget(self.custom_tpl_container)
+
+        self.rb_exact_folder.toggled.connect(self._on_folder_mode_toggled)
+        for field in (self.name_edit, self.code_edit, self.dit_edit, self.day_edit, self.cam_edit, self.template_edit):
+            field.textChanged.connect(self._refresh_template_preview)
 
         self.tpl_preview_lbl = QLabel("")
         self.tpl_preview_lbl.setObjectName("CodeLabel")
@@ -359,8 +405,8 @@ class ProjectSettingsDialog(QDialog):
         tpl_layout.addWidget(self.tpl_preview_lbl)
 
         safety_note = QLabel(
-            "Safety Guarantee: Tokens only shape the destination directory hierarchy. "
-            "All files and sub-folders inside the camera card remain 100% untouched."
+            "Safety Guarantee: This only controls the destination folder path. "
+            "All files and sub-folders inside the source remain 100% untouched."
         )
         safety_note.setObjectName("MutedLabel")
         safety_note.setWordWrap(True)
@@ -375,6 +421,10 @@ class ProjectSettingsDialog(QDialog):
 
         layout.addStretch(1)
         return w
+
+    def _on_folder_mode_toggled(self, exact_checked: bool) -> None:
+        self.custom_tpl_container.setVisible(not exact_checked)
+        self._refresh_template_preview()
 
     def _insert_token(self, token: str) -> None:
         cur = self.template_edit.text()
@@ -391,10 +441,18 @@ class ProjectSettingsDialog(QDialog):
         temp_proj.dit_name = self.dit_edit.text().strip() or "DIT"
         temp_proj.default_day = self.day_edit.text().strip() or "Day01"
         temp_proj.default_camera = self.cam_edit.text().strip() or "A"
-        meta = build_source_metadata(Path("A001R2EC"), temp_proj)
-        sample_base = self._project.destinations[0].path if self._project.destinations else r"D:\Offloads"
-        resolved = resolve_destination_folder(sample_base, self.template_edit.text(), meta)
-        self.tpl_preview_lbl.setText(f"Live Preview (card 'A001R2EC'):  {resolved}\\<original camera files>")
+
+        exact_mode = self.rb_exact_folder.isChecked()
+        sample_name = "My_Organized_Folder" if exact_mode else "A001R2EC"
+        active_tpl = EXACT_SOURCE_TEMPLATE if exact_mode else self.template_edit.text()
+
+        meta = build_source_metadata(Path(sample_name), temp_proj)
+        default_base = "/Volumes/Offloads" if sys.platform == "darwin" else r"D:\Offloads"
+        sample_base = self._project.destinations[0].path if self._project.destinations else default_base
+        resolved = resolve_destination_folder(sample_base, active_tpl, meta)
+        self.tpl_preview_lbl.setText(
+            f"Live Preview (folder '{sample_name}'):  {resolved}{os.sep}<original files>"
+        )
 
     # ----- Tab 2: Destinations -----
 
@@ -787,9 +845,12 @@ class ProjectSettingsDialog(QDialog):
         self._project.default_day = self.day_edit.text().strip() or "Day01"
         self._project.default_camera = self.cam_edit.text().strip() or "A"
         self._project.notes = self.notes_edit.toPlainText().strip()
-        self._project.folder_template = (
-            self.template_edit.text().strip() or "{project}/{shoot_date}/{day}/{camera}_{roll}"
-        )
+        if self.rb_exact_folder.isChecked():
+            self._project.folder_template = EXACT_SOURCE_TEMPLATE
+        else:
+            self._project.folder_template = (
+                self.template_edit.text().strip() or EXACT_SOURCE_TEMPLATE
+            )
 
         self._project.primary_hash = self.primary_hash_combo.currentData()
         sec = self.secondary_hash_combo.currentData() or ""

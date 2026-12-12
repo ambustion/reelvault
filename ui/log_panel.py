@@ -16,6 +16,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ui.theme import MONO_FONT_FAMILY
+
 
 class LogPanel(QWidget):
     def __init__(self, parent: Optional[QWidget] = None):
@@ -43,20 +45,20 @@ class LogPanel(QWidget):
         self.text_edit = QTextEdit()
         self.text_edit.setReadOnly(True)
         self.text_edit.setStyleSheet(
-            "font-family: 'Cascadia Code', Consolas, monospace; font-size: 12px; "
-            "background-color: #080d16; border: 1px solid #1e293b; border-radius: 8px;"
+            f"font-family: {MONO_FONT_FAMILY}; font-size: 12px; "
+            "background-color: #0d0d0b; border: 1px solid #2f2c26; border-radius: 8px;"
         )
         layout.addWidget(self.text_edit, 1)
 
     def append_log(self, level: str, message: str) -> None:
         ts = datetime.now().strftime("%H:%M:%S")
         colors = {
-            "info": "#cbd5e1",
-            "success": "#4ade80",
+            "info": "#ebe6dc",
+            "success": "#34d399",
             "warning": "#fbbf24",
             "error": "#f87171",
         }
-        color = colors.get(level.lower(), "#cbd5e1")
+        color = colors.get(level.lower(), "#ebe6dc")
         safe_msg = (
             message.replace("&", "&amp;")
             .replace("<", "&lt;")
@@ -64,7 +66,7 @@ class LogPanel(QWidget):
             .replace("\n", "<br>")
         )
         html_line = (
-            f"<span style='color:#64748b'>[{ts}]</span> "
+            f"<span style='color:#6b6459'>[{ts}]</span> "
             f"<span style='color:{color}'>{safe_msg}</span>"
         )
         self.text_edit.append(html_line)

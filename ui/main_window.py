@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
 from core.drives import DriveInfo, get_volume_label_for_path
 from core.engine import OffloadEngine, ProgressEvent
 from core.models import (
+    EXACT_SOURCE_TEMPLATE,
     JobStatus,
     OffloadJob,
     PostActionConfig,
@@ -148,12 +149,12 @@ class MainWindow(QMainWindow):
 
         brand = QLabel("REELVAULT")
         brand.setStyleSheet(
-            "font-size: 17px; font-weight: 800; letter-spacing: 2px; color: #38bdf8;"
+            "font-size: 17px; font-weight: 800; letter-spacing: 2px; color: #f59e0b;"
         )
         top_layout.addWidget(brand)
 
         sep = QLabel("|")
-        sep.setStyleSheet("color: #334155;")
+        sep.setStyleSheet("color: #454037;")
         top_layout.addWidget(sep)
 
         top_layout.addWidget(QLabel("Project:"))
@@ -183,8 +184,8 @@ class MainWindow(QMainWindow):
 
         self.project_summary_lbl = QLabel("")
         self.project_summary_lbl.setStyleSheet(
-            "font-size: 12px; color: #94a3b8; background-color: #0b1220; "
-            "border: 1px solid #1e293b; border-radius: 6px; padding: 5px 10px;"
+            "font-size: 12px; color: #9a9284; background-color: #141310; "
+            "border: 1px solid #2f2c26; border-radius: 6px; padding: 5px 10px;"
         )
         top_layout.addWidget(self.project_summary_lbl)
         main_layout.addWidget(top_bar)
@@ -232,6 +233,7 @@ class MainWindow(QMainWindow):
 
         self.drop_zone = DropZoneWidget()
         self.drop_zone.sources_submitted.connect(self._enqueue_sources)
+        self.drop_zone.folder_template_changed.connect(self._on_folder_template_changed)
         right_layout.addWidget(self.drop_zone)
 
         v_splitter = QSplitter(Qt.Vertical)
@@ -325,9 +327,25 @@ class MainWindow(QMainWindow):
             "MHL v1.1" if p.generate_legacy_mhl_v1 else "No MHL"
         )
         enabled_actions = sum(1 for a in p.post_actions if a.enabled)
-        self.project_summary_lbl.setText(
-            f"{len(enabled_dests)} Dest(s)  •  {algos}  •  {ver}  •  {conc}  •  {mhl}  •  {enabled_actions} Script(s)"
+        naming = (
+            "Exact Folder Name"
+            if (p.folder_template or "").strip() in ("", EXACT_SOURCE_TEMPLATE)
+            else "Custom Template"
         )
+        self.project_summary_lbl.setText(
+            f"{len(enabled_dests)} Dest(s)  •  {naming}  •  {algos}  •  {ver}  •  {conc}  •  {mhl}  •  {enabled_actions} Script(s)"
+        )
+
+    def _on_folder_template_changed(self, new_template: str) -> None:
+        self.active_project.folder_template = new_template
+        self.projects = self.storage.upsert_project(self.active_project)
+        self._apply_active_project()
+        mode_desc = (
+            "Keep exact source folder name"
+            if new_template.strip() in ("", EXACT_SOURCE_TEMPLATE)
+            else f"Custom template ({new_template})"
+        )
+        self.log_panel.append_log("info", f"Destination folder naming set to: {mode_desc}")
 
     def _on_project_changed(self, idx: int) -> None:
         if idx < 0 or idx >= len(self.projects):

@@ -25,9 +25,9 @@ MEDIA_EXTENSIONS = {
 }
 
 TEMPLATE_TOKENS: List[Tuple[str, str]] = [
+    ("{source_name}", "Exact source folder or drive name (default)"),
     ("{project}", "Project name"),
     ("{project_code}", "Project short code"),
-    ("{source_name}", "Source folder or card volume name"),
     ("{volume_label}", "Source drive volume label"),
     ("{drive_letter}", "Source drive letter"),
     ("{shoot_date}", "Extracted shooting date (YYYY-MM-DD)"),
@@ -249,8 +249,17 @@ def resolve_destination_folder(
         return str(metadata.get(key, ""))
 
     for seg in raw_segments:
-        if not seg.strip():
+        stripped_seg = seg.strip()
+        if not stripped_seg:
             continue
+        # When a segment is strictly "{source_name}", preserve the exact folder name
+        # (including leading/trailing or repeated underscores/hyphens) without mangling it.
+        if stripped_seg == "{source_name}":
+            exact_name = str(metadata.get("source_name", ""))
+            if exact_name.strip():
+                resolved_segments.append(sanitize_segment(exact_name))
+            continue
+
         expanded = re.sub(r"\{([a-zA-Z0-9_]+)\}", _replace_token, seg)
         # Collapse double underscores/hyphens when optional tokens like {custom} are empty
         expanded = re.sub(r"[_]{2,}", "_", expanded)

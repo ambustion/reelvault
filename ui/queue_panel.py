@@ -42,20 +42,20 @@ def _open_in_shell(path: str) -> None:
 
 def _status_style(status: str) -> tuple[str, str]:
     palette = {
-        JobStatus.QUEUED.value: ("#94a3b8", "QUEUED"),
-        JobStatus.SCANNING.value: ("#38bdf8", "SCANNING"),
-        JobStatus.RUNNING.value: ("#38bdf8", "OFFLOADING"),
-        JobStatus.VERIFYING.value: ("#a78bfa", "VERIFYING"),
-        JobStatus.POST_ACTIONS.value: ("#f472b6", "POST-SCRIPTS"),
+        JobStatus.QUEUED.value: ("#9a9284", "QUEUED"),
+        JobStatus.SCANNING.value: ("#fbbf24", "SCANNING"),
+        JobStatus.RUNNING.value: ("#f59e0b", "OFFLOADING"),
+        JobStatus.VERIFYING.value: ("#2dd4bf", "VERIFYING"),
+        JobStatus.POST_ACTIONS.value: ("#f4a261", "POST-SCRIPTS"),
         JobStatus.PAUSED.value: ("#f59e0b", "PAUSED"),
         JobStatus.INTERRUPTED.value: ("#f59e0b", "INTERRUPTED — RESUMABLE"),
-        JobStatus.COMPLETED.value: ("#22c55e", "VERIFIED ✓"),
+        JobStatus.COMPLETED.value: ("#34d399", "VERIFIED ✓"),
         JobStatus.COMPLETED_WITH_ERRORS.value: ("#f59e0b", "COMPLETED W/ ERRORS"),
-        JobStatus.PREFLIGHT_FAILED.value: ("#ef4444", "DISK SPACE BLOCKED"),
-        JobStatus.FAILED.value: ("#ef4444", "FAILED"),
-        JobStatus.CANCELLED.value: ("#94a3b8", "CANCELLED"),
+        JobStatus.PREFLIGHT_FAILED.value: ("#f87171", "DISK SPACE BLOCKED"),
+        JobStatus.FAILED.value: ("#f87171", "FAILED"),
+        JobStatus.CANCELLED.value: ("#9a9284", "CANCELLED"),
     }
-    return palette.get(status, ("#94a3b8", status.upper()))
+    return palette.get(status, ("#9a9284", status.upper()))
 
 
 class DestinationProgressRow(QWidget):
@@ -69,7 +69,7 @@ class DestinationProgressRow(QWidget):
 
         top = QHBoxLayout()
         self.label_lbl = QLabel(f"▸ {dest.label}")
-        self.label_lbl.setStyleSheet("font-weight: 700; color: #f1f5f9;")
+        self.label_lbl.setStyleSheet("font-weight: 700; color: #faf6ee;")
         top.addWidget(self.label_lbl)
 
         self.path_lbl = QLabel(dest.resolved_root)
@@ -77,7 +77,7 @@ class DestinationProgressRow(QWidget):
         top.addWidget(self.path_lbl, 1)
 
         self.phase_lbl = QLabel("")
-        self.phase_lbl.setStyleSheet("font-size: 11px; font-weight: 600; color: #94a3b8;")
+        self.phase_lbl.setStyleSheet("font-size: 11px; font-weight: 600; color: #9a9284;")
         top.addWidget(self.phase_lbl)
 
         self.open_btn = QPushButton("Open")
@@ -153,7 +153,7 @@ class DestinationProgressRow(QWidget):
             parts.append(f"ERROR: {dest.error_message}")
             self.detail_lbl.setStyleSheet("color: #f87171; font-size: 12px;")
         else:
-            self.detail_lbl.setStyleSheet("color: #94a3b8; font-size: 12px;")
+            self.detail_lbl.setStyleSheet("color: #9a9284; font-size: 12px;")
         self.detail_lbl.setText("  |  ".join(parts))
 
 
@@ -180,7 +180,7 @@ class JobCardWidget(QFrame):
         title_col.setSpacing(2)
 
         self.title_lbl = QLabel("")
-        self.title_lbl.setStyleSheet("font-size: 15px; font-weight: 700; color: #f8fafc;")
+        self.title_lbl.setStyleSheet("font-size: 15px; font-weight: 700; color: #faf6ee;")
         self.meta_lbl = QLabel("")
         self.meta_lbl.setObjectName("MutedLabel")
         title_col.addWidget(self.title_lbl)

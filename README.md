@@ -52,14 +52,15 @@ reelvault
 
 *(When installed via `pip`, projects, job checkpoints, and reports are stored in `%LOCALAPPDATA%\ReelVault` on Windows or `~/.reelvault` on macOS/Linux.)*
 
-### Option 2 — Clone + One-Click Windows Installer (`install.bat` / `run.bat`)
+### Option 2 — Clone + One-Click Launchers (Windows & macOS)
 
-```powershell
+```bash
 git clone https://github.com/ambustion/reelvault.git
 cd reelvault
 ```
 
-Double-click **`install.bat`** (creates a local `.venv` and installs all dependencies), then launch anytime with **`run.bat`**.
+- **Windows:** Double-click **`install.bat`** (creates a local `.venv` and installs all dependencies), then launch anytime with **`run.bat`**.
+- **macOS:** Double-click **`run.command`** in Finder (automatically creates `.venv` and installs dependencies on first launch, then launches ReelVault).
 
 ### Option 3 — Manual / Developer Run
 

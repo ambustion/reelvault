@@ -9,6 +9,10 @@ from enum import Enum
 from typing import Any, Dict, List, Optional
 
 
+EXACT_SOURCE_TEMPLATE = "{source_name}"
+DEFAULT_CUSTOM_TEMPLATE = "{project}/{shoot_date}/{day}/{camera}_{roll}"
+
+
 def utc_now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -128,7 +132,8 @@ class ProjectConfig:
     notes: str = ""
 
     # Folder naming template ONLY (never renames camera original files)
-    folder_template: str = "{project}/{shoot_date}/{day}/{camera}_{roll}"
+    # Default "{source_name}" copies the selected folder with its exact name.
+    folder_template: str = EXACT_SOURCE_TEMPLATE
 
     # Hashing & verification
     primary_hash: str = "xxh64"
@@ -186,9 +191,7 @@ class ProjectConfig:
             default_day=data.get("default_day", "Day01"),
             default_camera=data.get("default_camera", "A"),
             notes=data.get("notes", ""),
-            folder_template=data.get(
-                "folder_template", "{project}/{shoot_date}/{day}/{camera}_{roll}"
-            ),
+            folder_template=data.get("folder_template", EXACT_SOURCE_TEMPLATE),
             primary_hash=data.get("primary_hash", "xxh64"),
             secondary_hash=data.get("secondary_hash", ""),
             verification_order=data.get(

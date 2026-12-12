@@ -37,11 +37,11 @@ class DriveRowWidget(QFrame):
 
         top = QHBoxLayout()
         name_lbl = QLabel(drive.display_name)
-        name_lbl.setStyleSheet("font-weight: 700; font-size: 13px; color: #f8fafc;")
+        name_lbl.setStyleSheet("font-weight: 700; font-size: 13px; color: #faf6ee;")
         top.addWidget(name_lbl, 1)
 
         badge_text = "CARD / REM" if drive.is_removable else drive.drive_type.upper()
-        badge_color = "#38bdf8" if drive.is_removable else "#94a3b8"
+        badge_color = "#f59e0b" if drive.is_removable else "#9a9284"
         badge = QLabel(badge_text)
         badge.setStyleSheet(
             f"font-size: 10px; font-weight: 700; color: {badge_color}; "
@@ -94,12 +94,12 @@ class RecentRowWidget(QFrame):
 
         top = QHBoxLayout()
         title = QLabel(entry.label or Path(entry.path).name or entry.path)
-        title.setStyleSheet("font-weight: 700; font-size: 13px; color: #f8fafc;")
+        title.setStyleSheet("font-weight: 700; font-size: 13px; color: #faf6ee;")
         top.addWidget(title, 1)
 
         status_text = (entry.last_status or ("ONLINE" if exists else "OFFLINE")).upper()
-        status_color = "#22c55e" if status_text == "COMPLETED" else (
-            "#38bdf8" if exists else "#64748b"
+        status_color = "#34d399" if status_text == "COMPLETED" else (
+            "#f59e0b" if exists else "#6b6459"
         )
         pill = QLabel(status_text)
         pill.setStyleSheet(

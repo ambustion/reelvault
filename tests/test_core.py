@@ -126,6 +126,18 @@ class TestTemplatesAndMetadata(unittest.TestCase):
             self.assertEqual(resolved.name, "A_A001R2EC")
             self.assertEqual(resolved.parent.name, "Day03")
 
+    def test_default_exact_source_folder_name_preserved(self):
+        proj = ProjectConfig(name="Commercial Shoot", code="COMM")
+        self.assertEqual(proj.folder_template, "{source_name}")
+        with tempfile.TemporaryDirectory() as td:
+            src_name = "_01_Day2__B-Cam RAW"
+            src_dir = Path(td) / src_name
+            src_dir.mkdir()
+            dest_base = Path(td) / "Dest"
+            meta = build_source_metadata(src_dir, proj)
+            resolved = resolve_destination_folder(dest_base, proj.folder_template, meta)
+            self.assertEqual(resolved, dest_base / src_name)
+
 
 class TestOffloadEngine(unittest.TestCase):
     def test_preflight_blocks_insufficient_disk_space(self):
@@ -398,7 +410,10 @@ class TestQtUISmoke(unittest.TestCase):
         app = QApplication.instance() or QApplication([])
         with tempfile.TemporaryDirectory() as td:
             win = MainWindow(app_root=Path(td))
+            self.assertTrue(win.drop_zone.rb_exact_name.isChecked())
+            self.assertFalse(win.drop_zone.meta_row_widget.isVisible())
             dlg = ProjectSettingsDialog(win.active_project, app_root=APP_ROOT, parent=win)
+            self.assertTrue(dlg.rb_exact_folder.isChecked())
             self.assertEqual(dlg.tabs.count(), 5)
             dlg.close()
             win.close()
