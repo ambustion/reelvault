@@ -161,6 +161,7 @@ class ProjectConfig:
 
     # Resume / crash recovery
     resume_scan_destination: bool = True
+    verify_existing_ascmhl: bool = True
 
     # Post-offload actions
     post_actions: List[PostActionConfig] = field(default_factory=list)
@@ -214,6 +215,7 @@ class ProjectConfig:
             report_formats=list(data.get("report_formats", ["html", "csv", "json"])),
             sound_alerts=bool(data.get("sound_alerts", True)),
             resume_scan_destination=bool(data.get("resume_scan_destination", True)),
+            verify_existing_ascmhl=bool(data.get("verify_existing_ascmhl", True)),
             post_actions=[
                 PostActionConfig.from_dict(x) for x in data.get("post_actions", [])
             ],
@@ -257,6 +259,7 @@ class DestinationJobState:
     files_copied: int = 0
     files_verified: int = 0
     files_skipped_existing: int = 0
+    files_skipped_via_mhl: int = 0
     # rel_path -> {algo: hex_digest}
     verified_hashes: Dict[str, Dict[str, str]] = field(default_factory=dict)
     # rel_path -> error message
@@ -287,6 +290,7 @@ class DestinationJobState:
             files_copied=int(data.get("files_copied", 0)),
             files_verified=int(data.get("files_verified", 0)),
             files_skipped_existing=int(data.get("files_skipped_existing", 0)),
+            files_skipped_via_mhl=int(data.get("files_skipped_via_mhl", 0)),
             verified_hashes=dict(data.get("verified_hashes", {})),
             failed_files=dict(data.get("failed_files", {})),
             mhl_v2_path=data.get("mhl_v2_path", ""),

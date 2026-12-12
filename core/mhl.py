@@ -18,6 +18,7 @@ import re
 import socket
 import xml.etree.ElementTree as ET
 from collections import defaultdict
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -57,6 +58,186 @@ def _legacy_mhl_tag_for(algo: str) -> Optional[str]:
     if info and info.legacy_mhl_tag:
         return info.legacy_mhl_tag
     return None
+
+
+def _build_tag_to_algo_map() -> Dict[str, str]:
+    mapping: Dict[str, str] = {}
+    for key, info in HASH_ALGORITHMS.items():
+        mapping[key.lower()] = key
+        if info.ascmhl_tag:
+            mapping[info.ascmhl_tag.lower()] = key
+        if info.legacy_mhl_tag:
+            mapping[info.legacy_mhl_tag.lower()] = key
+    # Common aliases used by third-party MHL tools
+    mapping.setdefault("xxhash64", "xxh64")
+    mapping.setdefault("xxhash64be", "xxh64")
+    mapping.setdefault("xxhash", "xxh32")
+    return mapping
+
+
+_TAG_TO_ALGO: Dict[str, str] = _build_tag_to_algo_map()
+
+
+@dataclass
+class AscmhlFileRecord:
+    rel_path: str
+    size: Optional[int] = None
+    mtime: Optional[float] = None
+    hashes: Dict[str, str] = field(default_factory=dict)
+    actions: Dict[str, str] = field(default_factory=dict)
+
+
+@dataclass
+class AscmhlManifestData:
+    exists: bool = False
+    chain_valid: bool = False
+    chain_present: bool = False
+    generations_loaded: int = 0
+    files: Dict[str, AscmhlFileRecord] = field(default_factory=dict)
+    warnings: List[str] = field(default_factory=list)
+
+
+def _parse_iso_timestamp(value: str) -> Optional[float]:
+    text = (value or "").strip()
+    if not text:
+        return None
+    try:
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        dt = datetime.fromisoformat(text)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.timestamp()
+    except Exception:
+        return None
+
+
+def read_ascmhl_v2(offload_root: str | Path) -> AscmhlManifestData:
+    """Read and validate an existing ASC MHL v2.0 folder (`ascmhl/`) inside offload_root.
+
+    - Verifies `ascmhl_chain.xml` SMPTE ST 2114 C4 integrity IDs when present.
+    - Merges `<hash>` records in chronological generation order.
+    - Ignores/invalidates any hash entries whose action is `failed`.
+    """
+    result = AscmhlManifestData()
+    ascmhl_dir = Path(offload_root) / "ascmhl"
+    if not ascmhl_dir.is_dir():
+        return result
+
+    chain_path = ascmhl_dir / "ascmhl_chain.xml"
+    manifest_paths: List[Path] = []
+
+    if chain_path.exists():
+        result.exists = True
+        result.chain_present = True
+        chain_entries = _parse_existing_chain(chain_path)
+        if not chain_entries:
+            result.warnings.append("ascmhl_chain.xml is empty or could not be parsed.")
+            return result
+
+        chain_ok = True
+        for seq, rel_fname, expected_c4 in chain_entries:
+            mpath = ascmhl_dir / rel_fname
+            if not mpath.exists():
+                chain_ok = False
+                result.warnings.append(f"ASC MHL generation #{seq:04d} missing: {rel_fname}")
+                continue
+            if expected_c4:
+                try:
+                    actual_c4 = compute_c4_file(mpath)
+                except OSError as exc:
+                    chain_ok = False
+                    result.warnings.append(f"Could not read {rel_fname} for C4 verification: {exc}")
+                    continue
+                if actual_c4 != expected_c4:
+                    chain_ok = False
+                    result.warnings.append(
+                        f"ASC MHL C4 integrity mismatch on {rel_fname} — manifest may be corrupted or modified."
+                    )
+                    continue
+            manifest_paths.append(mpath)
+
+        result.chain_valid = chain_ok
+        if not chain_ok:
+            return result
+    else:
+        mhl_files = sorted(ascmhl_dir.glob("*.mhl"))
+        if not mhl_files:
+            return result
+        result.exists = True
+        result.chain_valid = True
+        manifest_paths = mhl_files
+
+    for mpath in manifest_paths:
+        try:
+            tree = ET.parse(mpath)
+            root = tree.getroot()
+        except Exception as exc:
+            result.chain_valid = False
+            result.warnings.append(f"Failed to parse ASC MHL manifest {mpath.name}: {exc}")
+            return result
+
+        result.generations_loaded += 1
+        hashes_container = None
+        for child in root:
+            if child.tag.split("}")[-1] == "hashes":
+                hashes_container = child
+                break
+        if hashes_container is None:
+            continue
+
+        for entry in hashes_container:
+            if entry.tag.split("}")[-1] != "hash":
+                continue
+
+            rel_path = ""
+            size_val: Optional[int] = None
+            mtime_val: Optional[float] = None
+            entry_hashes: Dict[str, Tuple[str, str]] = {}
+
+            for child in entry:
+                ctag = child.tag.split("}")[-1].lower()
+                if ctag == "path":
+                    raw_path = (child.text or "").strip().replace("\\", "/")
+                    while raw_path.startswith("./"):
+                        raw_path = raw_path[2:]
+                    rel_path = raw_path
+                    if "size" in child.attrib:
+                        try:
+                            size_val = int(child.attrib["size"])
+                        except ValueError:
+                            size_val = None
+                    if "lastmodificationdate" in child.attrib:
+                        mtime_val = _parse_iso_timestamp(child.attrib["lastmodificationdate"])
+                else:
+                    algo_key = _TAG_TO_ALGO.get(ctag)
+                    if algo_key and child.text:
+                        digest = child.text.strip().lower()
+                        action = (child.attrib.get("action") or "").strip().lower()
+                        entry_hashes[algo_key] = (digest, action)
+
+            if not rel_path:
+                continue
+
+            rec = result.files.get(rel_path)
+            if rec is None:
+                rec = AscmhlFileRecord(rel_path=rel_path)
+                result.files[rel_path] = rec
+
+            if size_val is not None:
+                rec.size = size_val
+            if mtime_val is not None:
+                rec.mtime = mtime_val
+
+            for algo_key, (digest, action) in entry_hashes.items():
+                if action == "failed":
+                    rec.hashes.pop(algo_key, None)
+                    rec.actions[algo_key] = "failed"
+                elif digest:
+                    rec.hashes[algo_key] = digest
+                    rec.actions[algo_key] = action or "verified"
+
+    return result
 
 
 def _compute_directory_hashes(

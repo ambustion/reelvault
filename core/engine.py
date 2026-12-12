@@ -13,7 +13,7 @@ from typing import Callable, Dict, List, Optional, Set, Tuple
 
 from core.drives import find_existing_anchor, format_bytes, get_disk_usage_for_destination
 from core.hashing import MultiHasher, hash_file
-from core.mhl import write_ascmhl_v2, write_legacy_mhl_v1
+from core.mhl import AscmhlManifestData, read_ascmhl_v2, write_ascmhl_v2, write_legacy_mhl_v1
 from core.models import (
     ActionScope,
     DestinationJobState,
@@ -222,12 +222,16 @@ class OffloadEngine:
         chunk_size: int,
         pause_event: threading.Event,
         cancel_event: threading.Event,
+        verify_existing_ascmhl: bool = True,
     ) -> Tuple[List[FileEntry], int]:
         """Scan destination root to recover after a crash or interrupted transfer.
 
         - Removes stale `.rvpart` temp files.
-        - Verifies existing files whose size matches the source by hashing destination
-          (and source if not yet cached) with all required algorithms.
+        - When `verify_existing_ascmhl` is enabled and a valid ASC MHL v2.0 chain exists,
+          validates the chain's C4 IDs and skips re-hashing files whose size, timestamp,
+          and required algorithms match the verified manifest.
+        - Otherwise verifies existing files whose size matches the source by hashing
+          destination (and source if not yet cached) with all required algorithms.
         - Returns (files_still_needed, bytes_still_needed).
         """
         dest.status = DestStatus.SCANNING.value
@@ -255,10 +259,29 @@ class OffloadEngine:
             if cleaned:
                 self._log("info", f"[{dest.label}] Cleaned {cleaned} incomplete partial file(s) from prior session.")
 
+        # Load & validate any existing ASC MHL v2.0 manifest on the destination
+        mhl_data: Optional[AscmhlManifestData] = None
+        if verify_existing_ascmhl and root.exists():
+            mhl_data = read_ascmhl_v2(root)
+            if mhl_data.exists:
+                if mhl_data.chain_valid and mhl_data.files:
+                    self._log(
+                        "info",
+                        f"[{dest.label}] Validated existing ASC MHL v2.0 manifest "
+                        f"({mhl_data.generations_loaded} generation(s), {len(mhl_data.files)} file record(s)).",
+                    )
+                else:
+                    for warn in mhl_data.warnings:
+                        self._log(
+                            "warning",
+                            f"[{dest.label}] {warn} Falling back to live checksum verification.",
+                        )
+
         algos = job.hash_algorithms
         needed_files: List[FileEntry] = []
         bytes_needed = 0
         skipped_count = 0
+        mhl_skipped_count = 0
         already_verified_bytes = 0
         verified_map: Dict[str, Dict[str, str]] = {}
 
@@ -272,7 +295,9 @@ class OffloadEngine:
                 continue
 
             try:
-                dst_size = target.stat().st_size
+                dst_stat = target.stat()
+                dst_size = dst_stat.st_size
+                dst_mtime = dst_stat.st_mtime
             except OSError:
                 needed_files.append(fe)
                 bytes_needed += fe.size
@@ -288,6 +313,28 @@ class OffloadEngine:
                 needed_files.append(fe)
                 bytes_needed += max(0, fe.size - dst_size)
                 continue
+
+            # Fast-path: check verified ASC MHL v2.0 manifest before re-hashing
+            if mhl_data is not None and mhl_data.chain_valid:
+                mhl_rec = mhl_data.files.get(fe.rel_path)
+                if (
+                    mhl_rec is not None
+                    and mhl_rec.size == dst_size
+                    and mhl_rec.mtime is not None
+                    and abs(dst_mtime - mhl_rec.mtime) <= 2.5
+                    and fe.mtime <= (mhl_rec.mtime + 2.5)
+                    and all(mhl_rec.hashes.get(a) for a in algos)
+                    and all(
+                        fe.source_hashes[a].lower() == mhl_rec.hashes[a].lower()
+                        for a in algos
+                        if a in fe.source_hashes
+                    )
+                ):
+                    skipped_count += 1
+                    mhl_skipped_count += 1
+                    already_verified_bytes += fe.size
+                    verified_map[fe.rel_path] = {a: mhl_rec.hashes[a] for a in algos}
+                    continue
 
             # Size matches! Verify cryptographic/xxhash checksums to safely skip copying
             self._emit_progress(
@@ -340,6 +387,7 @@ class OffloadEngine:
 
         dest.verified_hashes = verified_map
         dest.files_skipped_existing = skipped_count
+        dest.files_skipped_via_mhl = mhl_skipped_count
         dest.files_copied = skipped_count
         dest.files_verified = skipped_count
         dest.bytes_copied = already_verified_bytes
@@ -348,10 +396,16 @@ class OffloadEngine:
         dest.failed_files = {}
 
         if skipped_count > 0:
+            if mhl_skipped_count == skipped_count:
+                via_txt = " via ASC MHL v2.0 manifest"
+            elif mhl_skipped_count > 0:
+                via_txt = f" ({mhl_skipped_count} via ASC MHL v2.0, {skipped_count - mhl_skipped_count} via live hash)"
+            else:
+                via_txt = ""
             self._log(
                 "success",
                 f"[{dest.label}] Resume scan verified {skipped_count}/{job.total_files} existing file(s) "
-                f"({format_bytes(already_verified_bytes)}) — {len(needed_files)} file(s) remaining.",
+                f"({format_bytes(already_verified_bytes)}){via_txt} — {len(needed_files)} file(s) remaining.",
             )
 
         return (needed_files, bytes_needed)
@@ -744,6 +798,7 @@ class OffloadEngine:
         pause_event: Optional[threading.Event] = None,
         cancel_event: Optional[threading.Event] = None,
         resume_scan: bool = True,
+        verify_existing_ascmhl: bool = True,
     ) -> OffloadJob:
         """Run or resume an OffloadJob synchronously (call inside a worker thread)."""
         pause_ev = pause_event or threading.Event()
@@ -785,7 +840,12 @@ class OffloadEngine:
             for dest in job.destinations:
                 if resume_scan:
                     needed_list, bytes_needed = self.scan_destination_for_resume(
-                        job, dest, chunk_size, pause_ev, cancel_ev
+                        job,
+                        dest,
+                        chunk_size,
+                        pause_ev,
+                        cancel_ev,
+                        verify_existing_ascmhl=verify_existing_ascmhl,
                     )
                     needed_by_dest[dest.dest_id] = {f.rel_path for f in needed_list}
                     bytes_needed_by_dest[dest.dest_id] = bytes_needed
@@ -797,6 +857,8 @@ class OffloadEngine:
                     dest.bytes_verified = 0
                     dest.files_copied = 0
                     dest.files_verified = 0
+                    dest.files_skipped_existing = 0
+                    dest.files_skipped_via_mhl = 0
                     dest.verified_hashes = {}
                     dest.failed_files = {}
 

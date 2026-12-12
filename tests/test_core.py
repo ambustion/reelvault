@@ -19,6 +19,7 @@ if str(APP_ROOT) not in sys.path:
 
 from core.engine import OffloadEngine
 from core.hashing import HASH_ALGORITHMS, MultiHasher, compute_c4_id, hash_file
+from core.mhl import read_ascmhl_v2
 from core.models import (
     ActionScope,
     ActionTrigger,
@@ -399,6 +400,91 @@ class TestOffloadEngine(unittest.TestCase):
                 actual = dest_root.joinpath(*rel.split("/")).read_bytes()
                 self.assertEqual(actual, raw_bytes, f"Mismatch on {rel} after crash-resume!")
 
+    def test_existing_ascmhl_manifest_skips_rehashing_and_detects_tampering(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            card = root / "Card_A010"
+            initial_files = _create_sample_card(card)
+            dest1 = root / "RAID_MHL"
+            dest1.mkdir()
+
+            storage = AppStorage(root / "data")
+            engine = OffloadEngine(storage)
+            proj = ProjectConfig(
+                name="MHLResumeTest",
+                primary_hash="xxh64",
+                verification_order=VerificationOrder.POST_DRIVE.value,
+                generate_ascmhl_v2=True,
+                export_reports=False,
+                verify_existing_ascmhl=True,
+                destinations=[DestinationConfig(label="RAID", path=str(dest1), min_free_gb=0.0)],
+            )
+
+            # 1. First offload copies & verifies initial 5 files and writes generation 0001 ASC MHL
+            job1 = engine.create_job(proj, card)
+            res1 = engine.run_job(job1)
+            self.assertEqual(res1.status, JobStatus.COMPLETED.value)
+            out_root = Path(res1.destinations[0].resolved_root)
+
+            mhl_info = read_ascmhl_v2(out_root)
+            self.assertTrue(mhl_info.exists)
+            self.assertTrue(mhl_info.chain_valid)
+            self.assertEqual(mhl_info.generations_loaded, 1)
+            self.assertEqual(len(mhl_info.files), len(initial_files))
+
+            # 2. Add 2 new files to the source card, then start a brand-new offload to the same destination
+            new_files = {
+                "CLIP/A001C003_260606_R1P8.mov": os.urandom(140 * 1024),
+                "AUDIO/T002_MIX.wav": os.urandom(64 * 1024),
+            }
+            for rel, content in new_files.items():
+                p = card.joinpath(*rel.split("/"))
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(content)
+
+            hashed_paths: list[str] = []
+            real_hash_file = hash_file
+
+            def _tracking_hash(fp, *args, **kwargs):
+                hashed_paths.append(Path(fp).name)
+                return real_hash_file(fp, *args, **kwargs)
+
+            job2 = engine.create_job(proj, card)
+            with mock.patch("core.engine.hash_file", side_effect=_tracking_hash):
+                res2 = engine.run_job(job2, resume_scan=True, verify_existing_ascmhl=True)
+
+            self.assertEqual(res2.status, JobStatus.COMPLETED.value)
+            d2 = res2.destinations[0]
+            self.assertEqual(d2.files_skipped_existing, len(initial_files))
+            self.assertEqual(d2.files_skipped_via_mhl, len(initial_files))
+            self.assertEqual(d2.files_verified, len(initial_files) + len(new_files))
+            # None of the 5 previously-verified files should have been re-hashed!
+            for rel in initial_files:
+                self.assertNotIn(Path(rel).name, hashed_paths)
+            # The 2 new files WERE readback-verified
+            for rel in new_files:
+                self.assertIn(Path(rel).name, hashed_paths)
+
+            # Generation 0002 should now be appended in ascmhl_chain.xml with all 7 files
+            mhl_info2 = read_ascmhl_v2(out_root)
+            self.assertTrue(mhl_info2.chain_valid)
+            self.assertEqual(mhl_info2.generations_loaded, 2)
+            self.assertEqual(len(mhl_info2.files), len(initial_files) + len(new_files))
+
+            # 3. Tamper with the latest .mhl manifest -> C4 check must fail & fall back to live hashing
+            latest_mhl = Path(d2.mhl_v2_path)
+            latest_mhl.write_text(latest_mhl.read_text(encoding="utf-8") + "\n<!-- tampered -->\n", encoding="utf-8")
+            tampered_info = read_ascmhl_v2(out_root)
+            self.assertFalse(tampered_info.chain_valid)
+
+            job3 = engine.create_job(proj, card)
+            res3 = engine.run_job(job3, resume_scan=True, verify_existing_ascmhl=True)
+            self.assertEqual(res3.status, JobStatus.COMPLETED.value)
+            d3 = res3.destinations[0]
+            # Tampered MHL was rejected (0 via MHL), fell back to live hash and still skipped intact files
+            self.assertEqual(d3.files_skipped_via_mhl, 0)
+            self.assertEqual(d3.files_skipped_existing, len(initial_files) + len(new_files))
+
 
 class TestQtUISmoke(unittest.TestCase):
     def test_main_window_and_dialogs_instantiate_cleanly(self):
@@ -414,6 +500,7 @@ class TestQtUISmoke(unittest.TestCase):
             self.assertFalse(win.drop_zone.meta_row_widget.isVisible())
             dlg = ProjectSettingsDialog(win.active_project, app_root=APP_ROOT, parent=win)
             self.assertTrue(dlg.rb_exact_folder.isChecked())
+            self.assertTrue(dlg.verify_ascmhl_chk.isChecked())
             self.assertEqual(dlg.tabs.count(), 5)
             dlg.close()
             win.close()

@@ -58,6 +58,7 @@ class JobWorkerThread(QThread):
         job: OffloadJob,
         post_actions: List[PostActionConfig],
         resume_scan: bool = True,
+        verify_existing_ascmhl: bool = True,
         parent: Optional[QWidget] = None,
     ):
         super().__init__(parent)
@@ -65,6 +66,7 @@ class JobWorkerThread(QThread):
         self.job = job
         self.post_actions = post_actions
         self.resume_scan = resume_scan
+        self.verify_existing_ascmhl = verify_existing_ascmhl
         self.pause_event = threading.Event()
         self.cancel_event = threading.Event()
 
@@ -99,6 +101,7 @@ class JobWorkerThread(QThread):
             pause_event=self.pause_event,
             cancel_event=self.cancel_event,
             resume_scan=self.resume_scan,
+            verify_existing_ascmhl=self.verify_existing_ascmhl,
         )
         self.finished_job_signal.emit(final_job)
 
@@ -478,6 +481,7 @@ class MainWindow(QMainWindow):
                 job=job,
                 post_actions=list(proj.post_actions),
                 resume_scan=proj.resume_scan_destination,
+                verify_existing_ascmhl=proj.verify_existing_ascmhl,
                 parent=self,
             )
             worker.progress_signal.connect(self._on_worker_progress)

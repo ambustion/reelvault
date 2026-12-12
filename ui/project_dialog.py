@@ -664,6 +664,22 @@ class ProjectSettingsDialog(QDialog):
         self.resume_scan_chk.setChecked(self._project.resume_scan_destination)
         cform.addRow("", self.resume_scan_chk)
 
+        self.verify_ascmhl_chk = QCheckBox(
+            "Check existing ASC MHL v2.0 manifest on destination (verify chain C4 & skip re-hashing matching files)"
+        )
+        self.verify_ascmhl_chk.setChecked(self._project.verify_existing_ascmhl)
+        self.verify_ascmhl_chk.setEnabled(self._project.resume_scan_destination)
+        self.resume_scan_chk.toggled.connect(self.verify_ascmhl_chk.setEnabled)
+        cform.addRow("", self.verify_ascmhl_chk)
+
+        ascmhl_resume_hint = QLabel(
+            "When an intact ASC MHL v2.0 chain exists on the destination, files matching manifest size, timestamp, "
+            "and required hash algorithm(s) skip re-hashing. Modified, missing, or unverified files automatically fall back to live hashing."
+        )
+        ascmhl_resume_hint.setObjectName("MutedLabel")
+        ascmhl_resume_hint.setWordWrap(True)
+        cform.addRow("", ascmhl_resume_hint)
+
         layout.addWidget(conc_box)
         layout.addStretch(1)
         return w
@@ -866,6 +882,7 @@ class ProjectSettingsDialog(QDialog):
         self._project.max_concurrent_destinations = int(self.concurrency_combo.currentData())
         self._project.chunk_size_mb = int(self.chunk_spin.value())
         self._project.resume_scan_destination = self.resume_scan_chk.isChecked()
+        self._project.verify_existing_ascmhl = self.verify_ascmhl_chk.isChecked()
 
         self._project.generate_ascmhl_v2 = self.ascmhl_v2_chk.isChecked()
         self._project.generate_legacy_mhl_v1 = self.legacy_mhl_v1_chk.isChecked()

@@ -142,7 +142,12 @@ class DestinationProgressRow(QWidget):
             parts.append(f"Copied {dest.files_copied}/{total_files}")
             parts.append(f"Verified {dest.files_verified}/{total_files}")
         if dest.files_skipped_existing > 0:
-            parts.append(f"Resumed/Skipped {dest.files_skipped_existing}")
+            if dest.files_skipped_via_mhl > 0:
+                parts.append(
+                    f"Resumed/Skipped {dest.files_skipped_existing} ({dest.files_skipped_via_mhl} via ASC MHL)"
+                )
+            else:
+                parts.append(f"Resumed/Skipped {dest.files_skipped_existing}")
         if dest.mhl_v2_path:
             parts.append("ASC MHL v2 ✓")
         if dest.mhl_v1_path:
