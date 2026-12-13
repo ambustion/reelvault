@@ -139,6 +139,23 @@ class TestTemplatesAndMetadata(unittest.TestCase):
             resolved = resolve_destination_folder(dest_base, proj.folder_template, meta)
             self.assertEqual(resolved, dest_base / src_name)
 
+    def test_macos_hidden_volumes_filtered(self):
+        from core.drives import _is_hidden_macos_mount
+
+        # Hidden system/internal volumes should be excluded
+        self.assertTrue(_is_hidden_macos_mount("/System/Volumes/Data", "apfs", "rw,local,dontbrowse"))
+        self.assertTrue(_is_hidden_macos_mount("/System/Volumes/VM", "apfs", "rw,local,dontbrowse"))
+        self.assertTrue(_is_hidden_macos_mount("/System/Volumes/Preboot", "apfs", "rw,local,dontbrowse"))
+        self.assertTrue(_is_hidden_macos_mount("/Volumes/Recovery", "apfs", "rw,local,dontbrowse"))
+        self.assertTrue(_is_hidden_macos_mount("/Volumes/.timemachine", "apfs", "rw,local"))
+        self.assertTrue(_is_hidden_macos_mount("/dev", "devfs", "rw,local"))
+
+        # Real user-visible volumes should remain visible
+        self.assertFalse(_is_hidden_macos_mount("/Volumes/DUMP", "hfs", "rw,nosuid,local"))
+        self.assertFalse(_is_hidden_macos_mount("/Volumes/Foxtrot", "apfs", "rw,nosuid,local"))
+        self.assertFalse(_is_hidden_macos_mount("/Volumes/Amarcord", "smbfs", "rw,nosuid"))
+        self.assertFalse(_is_hidden_macos_mount("/", "apfs", "ro,local,rootfs"))
+
 
 class TestOffloadEngine(unittest.TestCase):
     def test_preflight_blocks_insufficient_disk_space(self):

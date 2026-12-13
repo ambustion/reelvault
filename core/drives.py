@@ -108,12 +108,56 @@ def get_volume_label_for_path(path: str | Path) -> Tuple[str, str]:
     return ("", "")
 
 
+def _macos_root_volume_name() -> str:
+    """Resolve the macOS boot volume's Finder display name (e.g. 'Macintosh HD')."""
+    try:
+        vols = Path("/Volumes")
+        if vols.is_dir():
+            for child in vols.iterdir():
+                if child.is_symlink():
+                    try:
+                        if os.readlink(child) == "/":
+                            return child.name
+                    except OSError:
+                        pass
+    except OSError:
+        pass
+    return "Macintosh HD"
+
+
+_MACOS_SKIP_FSTYPES = {"devfs", "autofs", "nullfs", "fdesc", "procfs", "tmpfs", "volfs", "synthfs"}
+_NETWORK_FSTYPES = {"smbfs", "nfs", "afpfs", "cifs", "webdav"}
+
+
+def _is_hidden_macos_mount(mountpoint: str, fstype: str, opts: str) -> bool:
+    """Return True for internal/hidden macOS volumes that Finder hides from the user."""
+    opt_tokens = {o.strip().lower() for o in (opts or "").split(",") if o.strip()}
+    if "dontbrowse" in opt_tokens or "nobrowse" in opt_tokens:
+        return True
+    if (fstype or "").lower() in _MACOS_SKIP_FSTYPES:
+        return True
+    if mountpoint == "/":
+        return False
+    # Only show top-level user-visible volumes under /Volumes/<Name> (exclude dot-hidden & nested mounts)
+    if mountpoint.startswith("/Volumes/"):
+        rel = mountpoint[len("/Volumes/"):].strip("/")
+        if not rel or "/" in rel or rel.startswith("."):
+            return True
+        return False
+    # Hide internal system mountpoints like /System/Volumes/*, /private/var/*, /dev, etc.
+    return True
+
+
 def list_attached_drives(include_system_drive: bool = True) -> List[DriveInfo]:
     """List currently mounted drives, sorted with removable/external drives first."""
     drives: List[DriveInfo] = []
     system_drive = os.environ.get("SystemDrive", "C:").upper()
 
-    for part in psutil.disk_partitions(all=False):
+    # On macOS, query all=True so mounted SMB/NFS volumes under /Volumes are visible too,
+    # then filter out internal/dontbrowse system volumes to match Finder.
+    partitions = psutil.disk_partitions(all=(sys.platform == "darwin"))
+
+    for part in partitions:
         mp = part.mountpoint
         if not mp:
             continue
@@ -128,10 +172,37 @@ def list_attached_drives(include_system_drive: bool = True) -> List[DriveInfo]:
             if "removable" in (part.opts or "").lower():
                 is_rem = True
                 dtype_label = "Removable"
-        else:
+        elif sys.platform == "darwin":
+            if _is_hidden_macos_mount(mp, part.fstype or "", part.opts or ""):
+                continue
+            if not include_system_drive and mp == "/":
+                continue
             drive_letter = ""
-            dtype_label = "Removable" if ("/media/" in mp or "/Volumes/" in mp) else "Fixed"
-            is_rem = dtype_label == "Removable"
+            fs_name = part.fstype or ""
+            serial = ""
+            if mp == "/":
+                dtype_label = "Fixed"
+                is_rem = False
+                vol_label = _macos_root_volume_name()
+            elif fs_name.lower() in _NETWORK_FSTYPES:
+                dtype_label = "Network"
+                is_rem = False
+                vol_label = Path(mp).name or mp
+            else:
+                dtype_label = "Removable"
+                is_rem = True
+                vol_label = Path(mp).name or mp
+        else:
+            opt_tokens = {o.strip().lower() for o in (part.opts or "").split(",") if o.strip()}
+            if "dontbrowse" in opt_tokens or "nobrowse" in opt_tokens:
+                continue
+            if mp.startswith(("/boot", "/snap/", "/run/snapd", "/sys/", "/proc/")):
+                continue
+            if not include_system_drive and mp == "/":
+                continue
+            drive_letter = ""
+            is_rem = mp.startswith(("/media/", "/run/media/", "/mnt/"))
+            dtype_label = "Removable" if is_rem else "Fixed"
             vol_label = Path(mp).name or mp
             fs_name = part.fstype or ""
             serial = ""
@@ -156,9 +227,13 @@ def list_attached_drives(include_system_drive: bool = True) -> List[DriveInfo]:
             )
         )
 
-    # Sort: Removable first, then non-system Fixed (external SSDs/RAIDs), then system drive
+    # Sort: Removable first, then non-system Fixed/Network (external SSDs/RAIDs/NAS), then system drive
     def sort_key(d: DriveInfo):
-        is_sys = (f"{d.drive_letter}:" == system_drive) if d.drive_letter else False
+        is_sys = (
+            (f"{d.drive_letter}:" == system_drive)
+            if sys.platform == "win32" and d.drive_letter
+            else (d.mountpoint == "/")
+        )
         return (0 if d.is_removable else (2 if is_sys else 1), d.mountpoint.upper())
 
     drives.sort(key=sort_key)
