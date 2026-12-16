@@ -1,15 +1,18 @@
-"""ReelVault Post-Offload Starter Script: DaVinci Resolve Auto-Import.
+"""ReelVault Post-Offload Script: DaVinci Resolve Auto-Import.
 
 How ReelVault invokes this script:
     python davinci_resolve_import.py --manifest <path_to_manifest.json>
 
-It also sets environment variables:
+Default behavior:
+- Prompts with a confirmation popup containing an editable bin name field before
+  importing into DaVinci Resolve (pass `--no-prompt` to skip the popup).
+- Uses the selected offload folder's exact name as the default Resolve bin name
+  (supports `/`-separated nested paths like `Day02/Interviews`).
+
+Environment variables provided by ReelVault:
     REELVAULT_MANIFEST, REELVAULT_PROJECT, REELVAULT_SOURCE,
     REELVAULT_DEST, REELVAULT_DESTINATIONS, REELVAULT_STATUS,
     REELVAULT_ROLL, REELVAULT_CAMERA, REELVAULT_DAY
-
-Customize this script to match your Resolve bin hierarchy, timeline creation,
-color management, or proxy generation workflow!
 """
 
 from __future__ import annotations
@@ -17,9 +20,10 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 
 def load_davinci_resolve_module():
@@ -73,6 +77,270 @@ def get_or_create_bin(media_pool, parent_folder, name: str):
     return media_pool.AddSubFolder(parent_folder, name)
 
 
+def resolve_default_bin_name(manifest: Dict[str, Any], dest_root: Path) -> str:
+    """Return the default Resolve bin name: the selected offload folder's name."""
+    source_info = manifest.get("source", {}) or {}
+    meta = manifest.get("metadata", {}) or {}
+
+    raw_source_path = str(source_info.get("path", "") or "").strip()
+    if raw_source_path:
+        src_name = Path(raw_source_path).name.strip()
+        if src_name:
+            return src_name
+
+    for candidate in (
+        source_info.get("label"),
+        meta.get("source_name"),
+        dest_root.name,
+    ):
+        text = str(candidate or "").strip()
+        if text:
+            return text
+
+    return "Offload"
+
+
+def parse_bin_segments(bin_path: str, fallback: str = "Offload") -> List[str]:
+    """Split an optional nested bin path (e.g. 'Day02/Interviews') into clean segments."""
+    segments = [seg.strip() for seg in bin_path.replace("\\", "/").split("/") if seg.strip()]
+    return segments or [fallback]
+
+
+def _prompt_with_pyside6(
+    default_bin: str,
+    dest_root: Path,
+    project_name: str,
+    file_count: int,
+) -> Optional[Tuple[bool, str]]:
+    """Show a Cinema Amber themed confirmation popup with an editable bin name field."""
+    try:
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import (
+            QApplication,
+            QDialog,
+            QHBoxLayout,
+            QLabel,
+            QLineEdit,
+            QPushButton,
+            QVBoxLayout,
+        )
+    except Exception:
+        return None
+
+    app = QApplication.instance() or QApplication(sys.argv)
+    dlg = QDialog()
+    dlg.setWindowTitle("ReelVault — Import to DaVinci Resolve")
+    dlg.setMinimumWidth(480)
+    dlg.setWindowFlag(Qt.WindowStaysOnTopHint, True)
+
+    ui_font = (
+        '".AppleSystemUIFont", "Helvetica Neue", sans-serif'
+        if sys.platform == "darwin"
+        else '"Segoe UI", sans-serif'
+    )
+    mono_font = '"Menlo", "Monaco", monospace' if sys.platform == "darwin" else '"Consolas", monospace'
+    dlg.setStyleSheet(
+        f"""
+        QDialog {{
+            background-color: #11110f;
+            color: #ebe6dc;
+            font-family: {ui_font};
+            font-size: 13px;
+        }}
+        QLabel#Headline {{
+            font-size: 15px;
+            font-weight: 700;
+            color: #faf6ee;
+        }}
+        QLabel#Muted {{
+            color: #9a9284;
+            font-size: 12px;
+        }}
+        QLabel#PathLbl {{
+            font-family: {mono_font};
+            font-size: 12px;
+            color: #fbbf24;
+            background-color: #1a1916;
+            border: 1px solid #2f2c26;
+            border-radius: 6px;
+            padding: 6px 8px;
+        }}
+        QLineEdit {{
+            background-color: #141310;
+            color: #faf6ee;
+            border: 1px solid #454037;
+            border-radius: 6px;
+            padding: 7px 10px;
+            font-size: 13px;
+            selection-background-color: #d97706;
+            selection-color: #14120e;
+        }}
+        QLineEdit:focus {{
+            border-color: #f59e0b;
+        }}
+        QPushButton {{
+            background-color: #26241f;
+            color: #f5f0e6;
+            border: 1px solid #3e3a32;
+            border-radius: 6px;
+            padding: 7px 14px;
+            font-weight: 600;
+        }}
+        QPushButton:hover {{
+            background-color: #322f28;
+            border-color: #565045;
+        }}
+        QPushButton#PrimaryBtn {{
+            background-color: #f59e0b;
+            border: 1px solid #fbbf24;
+            color: #14120e;
+            font-weight: 700;
+        }}
+        QPushButton#PrimaryBtn:hover {{
+            background-color: #fbbf24;
+        }}
+        """
+    )
+
+    layout = QVBoxLayout(dlg)
+    layout.setContentsMargins(18, 16, 18, 16)
+    layout.setSpacing(10)
+
+    headline = QLabel("Import offloaded footage into DaVinci Resolve?")
+    headline.setObjectName("Headline")
+    layout.addWidget(headline)
+
+    meta_parts = []
+    if project_name:
+        meta_parts.append(f"Project: {project_name}")
+    if file_count > 0:
+        meta_parts.append(f"{file_count} verified file(s)")
+    if meta_parts:
+        meta_lbl = QLabel("  •  ".join(meta_parts))
+        meta_lbl.setObjectName("Muted")
+        layout.addWidget(meta_lbl)
+
+    path_lbl = QLabel(str(dest_root))
+    path_lbl.setObjectName("PathLbl")
+    path_lbl.setWordWrap(True)
+    layout.addWidget(path_lbl)
+
+    bin_lbl = QLabel("Target Resolve Bin Name (inside Master):")
+    bin_lbl.setStyleSheet("font-weight: 600; color: #d6cfc2; margin-top: 4px;")
+    layout.addWidget(bin_lbl)
+
+    bin_edit = QLineEdit(default_bin)
+    bin_edit.setPlaceholderText("Enter bin name (use / for nested bins)")
+    bin_edit.selectAll()
+    layout.addWidget(bin_edit)
+
+    hint = QLabel("Tip: Use '/' to nest bins (for example: Day02/Interviews).")
+    hint.setObjectName("Muted")
+    layout.addWidget(hint)
+
+    btn_row = QHBoxLayout()
+    btn_row.addStretch(1)
+
+    cancel_btn = QPushButton("Skip Import")
+    cancel_btn.clicked.connect(dlg.reject)
+    btn_row.addWidget(cancel_btn)
+
+    import_btn = QPushButton("Import to Resolve")
+    import_btn.setObjectName("PrimaryBtn")
+    import_btn.setDefault(True)
+    import_btn.clicked.connect(dlg.accept)
+    btn_row.addWidget(import_btn)
+    layout.addLayout(btn_row)
+
+    bin_edit.setFocus()
+    dlg.raise_()
+    dlg.activateWindow()
+
+    accepted = dlg.exec() == QDialog.Accepted
+    chosen = bin_edit.text().strip() or default_bin
+    app.processEvents()
+    return (accepted, chosen)
+
+
+def _prompt_with_osascript(default_bin: str, dest_root: Path) -> Optional[Tuple[bool, str]]:
+    """macOS fallback popup using AppleScript if PySide6 is unavailable."""
+    if sys.platform != "darwin":
+        return None
+    escaped_default = default_bin.replace("\\", "\\\\").replace('"', '\\"')
+    escaped_dest = str(dest_root).replace("\\", "\\\\").replace('"', '\\"')
+    script = (
+        f'display dialog "Import offloaded footage into DaVinci Resolve?\\n\\n'
+        f'Folder: {escaped_dest}\\n\\nTarget Bin Name:" '
+        f'default answer "{escaped_default}" '
+        f'with title "ReelVault — Import to DaVinci Resolve" '
+        f'buttons {{"Skip Import", "Import to Resolve"}} '
+        f'default button "Import to Resolve"'
+    )
+    try:
+        proc = subprocess.run(
+            ["osascript", "-e", script],
+            capture_output=True,
+            text=True,
+        )
+        if proc.returncode != 0:
+            return (False, default_bin)
+        out = proc.stdout.strip()
+        marker = "text returned:"
+        if marker in out:
+            entered = out.split(marker, 1)[1].strip()
+            return (True, entered or default_bin)
+        return (True, default_bin)
+    except Exception:
+        return None
+
+
+def _prompt_with_tkinter(default_bin: str, dest_root: Path) -> Optional[Tuple[bool, str]]:
+    """Cross-platform tkinter fallback popup if PySide6 is unavailable."""
+    try:
+        import tkinter as tk
+        from tkinter import simpledialog
+
+        root = tk.Tk()
+        root.withdraw()
+        root.attributes("-topmost", True)
+        ans = simpledialog.askstring(
+            "ReelVault — Import to DaVinci Resolve",
+            f"Import offloaded footage from:\n{dest_root}\n\nTarget Bin Name:",
+            initialvalue=default_bin,
+            parent=root,
+        )
+        root.destroy()
+        if ans is None:
+            return (False, default_bin)
+        return (True, ans.strip() or default_bin)
+    except Exception:
+        return None
+
+
+def prompt_for_import(
+    default_bin: str,
+    dest_root: Path,
+    project_name: str = "",
+    file_count: int = 0,
+) -> Tuple[bool, str]:
+    """Ask the user before importing and let them edit the target Resolve bin name."""
+    for backend in (
+        lambda: _prompt_with_pyside6(default_bin, dest_root, project_name, file_count),
+        lambda: _prompt_with_osascript(default_bin, dest_root),
+        lambda: _prompt_with_tkinter(default_bin, dest_root),
+    ):
+        res = backend()
+        if res is not None:
+            return res
+
+    # Non-GUI fallback (e.g. headless environment)
+    print(
+        "[Resolve Import] Warning: No GUI dialog backend available; proceeding with default bin name.",
+        file=sys.stderr,
+    )
+    return (True, default_bin)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Import ReelVault offloaded footage into DaVinci Resolve.")
     parser.add_argument(
@@ -85,6 +353,16 @@ def main() -> int:
         type=int,
         default=0,
         help="Which destination index from the manifest to import (default: 0 = primary).",
+    )
+    parser.add_argument(
+        "--bin-name",
+        default="",
+        help="Override the default target bin name (defaults to the selected offload folder name).",
+    )
+    parser.add_argument(
+        "--no-prompt",
+        action="store_true",
+        help="Skip the confirmation/bin-name popup and import automatically.",
     )
     parser.add_argument(
         "--create-timeline",
@@ -106,15 +384,30 @@ def main() -> int:
     dest_idx = min(max(0, args.dest_index), len(destinations) - 1)
     dest = destinations[dest_idx]
     dest_root = Path(dest["resolved_root"])
-    meta = manifest.get("metadata", {})
+    project_name = str(manifest.get("project", {}).get("name", "") or "")
+    file_count = int(dest.get("files_verified") or manifest.get("source", {}).get("total_files") or 0)
 
-    day_label = meta.get("day") or meta.get("shoot_date") or "Shoot"
-    cam_label = f"CAM_{meta.get('camera', 'A')}"
-    roll_label = meta.get("roll") or manifest.get("source", {}).get("label", "Card")
+    default_bin = args.bin_name.strip() or resolve_default_bin_name(manifest, dest_root)
 
-    print(f"[Resolve Import] Project: {manifest.get('project', {}).get('name')}")
+    if not args.no_prompt:
+        confirmed, chosen_bin = prompt_for_import(
+            default_bin=default_bin,
+            dest_root=dest_root,
+            project_name=project_name,
+            file_count=file_count,
+        )
+        if not confirmed:
+            print("[Resolve Import] Skipped by user.")
+            return 0
+    else:
+        chosen_bin = default_bin
+
+    bin_segments = parse_bin_segments(chosen_bin, fallback=default_bin)
+    bin_display = " / ".join(bin_segments)
+
+    print(f"[Resolve Import] Project: {project_name}")
     print(f"[Resolve Import] Offload Root: {dest_root}")
-    print(f"[Resolve Import] Target Bin Path: Master / {day_label} / {cam_label} / {roll_label}")
+    print(f"[Resolve Import] Target Bin Path: Master / {bin_display}")
 
     dvr = load_davinci_resolve_module()
     if dvr is None:
@@ -141,20 +434,18 @@ def main() -> int:
         return 4
 
     media_pool = current_project.GetMediaPool()
-    root_bin = media_pool.GetRootFolder()
+    target_bin = media_pool.GetRootFolder()
+    for seg in bin_segments:
+        target_bin = get_or_create_bin(media_pool, target_bin, seg)
+    media_pool.SetCurrentFolder(target_bin)
 
-    day_bin = get_or_create_bin(media_pool, root_bin, day_label)
-    cam_bin = get_or_create_bin(media_pool, day_bin, cam_label)
-    roll_bin = get_or_create_bin(media_pool, cam_bin, roll_label)
-    media_pool.SetCurrentFolder(roll_bin)
-
-    # Import all verified files from destination root (excluding MHL folder)
+    # Import all verified files from destination root
     media_storage = resolve.GetMediaStorage()
     added_items = media_storage.AddItemListToMediaPool([str(dest_root)]) or []
-    print(f"[Resolve Import] Imported {len(added_items)} clip(s) into bin '{day_label}/{cam_label}/{roll_label}'.")
+    print(f"[Resolve Import] Imported {len(added_items)} clip(s) into bin '{bin_display}'.")
 
     if args.create_timeline and added_items:
-        tl_name = f"{day_label}_{cam_label}_{roll_label}_Dailies"
+        tl_name = f"{bin_segments[-1]}_Dailies"
         tl = media_pool.CreateTimelineFromClips(tl_name, added_items)
         if tl:
             print(f"[Resolve Import] Created timeline: {tl_name}")

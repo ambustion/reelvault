@@ -156,6 +156,118 @@ class TestTemplatesAndMetadata(unittest.TestCase):
         self.assertFalse(_is_hidden_macos_mount("/Volumes/Amarcord", "smbfs", "rw,nosuid"))
         self.assertFalse(_is_hidden_macos_mount("/", "apfs", "ro,local,rootfs"))
 
+    def test_davinci_resolve_import_prompt_and_default_folder_bin(self):
+        from scripts import davinci_resolve_import as dri
+
+        manifest_data = {
+            "project": {"name": "Feature Doc"},
+            "source": {
+                "path": "/Volumes/Foxtrot/Day02_Interviews",
+                "label": "Day02_Interviews",
+                "total_files": 4,
+            },
+            "metadata": {"day": "Day01", "camera": "A", "roll": "A001R2EC"},
+            "destinations": [
+                {
+                    "resolved_root": "/Volumes/DUMP/Day02_Interviews",
+                    "files_verified": 4,
+                }
+            ],
+        }
+        self.assertEqual(
+            dri.resolve_default_bin_name(manifest_data, Path("/Volumes/DUMP/Day02_Interviews")),
+            "Day02_Interviews",
+        )
+        self.assertEqual(dri.parse_bin_segments("Day02 / B-Cam\\Selects"), ["Day02", "B-Cam", "Selects"])
+
+        class _FakeFolder:
+            def __init__(self, name: str):
+                self._name = name
+                self._subs: list[_FakeFolder] = []
+
+            def GetName(self):
+                return self._name
+
+            def GetSubFolderList(self):
+                return list(self._subs)
+
+        class _FakeMediaPool:
+            def __init__(self):
+                self.root = _FakeFolder("Master")
+                self.current = self.root
+
+            def GetRootFolder(self):
+                return self.root
+
+            def AddSubFolder(self, parent, name):
+                child = _FakeFolder(name)
+                parent._subs.append(child)
+                return child
+
+            def SetCurrentFolder(self, folder):
+                self.current = folder
+
+        class _FakeMediaStorage:
+            def __init__(self):
+                self.imported_paths: list[str] = []
+
+            def AddItemListToMediaPool(self, paths):
+                self.imported_paths.extend(paths)
+                return ["clip1", "clip2"]
+
+        with tempfile.TemporaryDirectory() as td:
+            mpath = Path(td) / "manifest.json"
+            mpath.write_text(json.dumps(manifest_data), encoding="utf-8")
+
+            # 1. User clicks Skip Import -> exits 0 and does not connect to Resolve
+            with (
+                mock.patch.object(sys, "argv", ["davinci_resolve_import.py", "--manifest", str(mpath)]),
+                mock.patch.object(dri, "prompt_for_import", return_value=(False, "Day02_Interviews")) as p_mock,
+                mock.patch.object(dri, "load_davinci_resolve_module") as load_mock,
+            ):
+                rc = dri.main()
+            self.assertEqual(rc, 0)
+            p_mock.assert_called_once()
+            self.assertEqual(p_mock.call_args.kwargs["default_bin"], "Day02_Interviews")
+            load_mock.assert_not_called()
+
+            # 2. User confirms with edited nested bin name -> creates nested bins & imports
+            fake_pool = _FakeMediaPool()
+            fake_storage = _FakeMediaStorage()
+            fake_project = mock.MagicMock()
+            fake_project.GetMediaPool.return_value = fake_pool
+            fake_pm = mock.MagicMock()
+            fake_pm.GetCurrentProject.return_value = fake_project
+            fake_resolve = mock.MagicMock()
+            fake_resolve.GetProjectManager.return_value = fake_pm
+            fake_resolve.GetMediaStorage.return_value = fake_storage
+            fake_dvr = mock.MagicMock()
+            fake_dvr.scriptapp.return_value = fake_resolve
+
+            with (
+                mock.patch.object(sys, "argv", ["davinci_resolve_import.py", "--manifest", str(mpath)]),
+                mock.patch.object(dri, "prompt_for_import", return_value=(True, "Interviews/Edited_Bin")),
+                mock.patch.object(dri, "load_davinci_resolve_module", return_value=fake_dvr),
+            ):
+                rc2 = dri.main()
+            self.assertEqual(rc2, 0)
+            self.assertEqual(fake_pool.current.GetName(), "Edited_Bin")
+            self.assertEqual([s.GetName() for s in fake_pool.root.GetSubFolderList()], ["Interviews"])
+            self.assertEqual(fake_storage.imported_paths, ["/Volumes/DUMP/Day02_Interviews"])
+
+            # 3. --no-prompt uses the selected offload folder name directly
+            fake_pool3 = _FakeMediaPool()
+            fake_project.GetMediaPool.return_value = fake_pool3
+            with (
+                mock.patch.object(
+                    sys, "argv", ["davinci_resolve_import.py", "--manifest", str(mpath), "--no-prompt"]
+                ),
+                mock.patch.object(dri, "load_davinci_resolve_module", return_value=fake_dvr),
+            ):
+                rc3 = dri.main()
+            self.assertEqual(rc3, 0)
+            self.assertEqual(fake_pool3.current.GetName(), "Day02_Interviews")
+
 
 class TestOffloadEngine(unittest.TestCase):
     def test_preflight_blocks_insufficient_disk_space(self):
