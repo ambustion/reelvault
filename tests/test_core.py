@@ -635,6 +635,46 @@ class TestQtUISmoke(unittest.TestCase):
             win.close()
         app.processEvents()
 
+    def test_drive_row_browse_folder_starts_at_drive_root(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication
+        from core.drives import DriveInfo
+        from ui.drives_panel import DriveRowWidget
+
+        app = QApplication.instance() or QApplication([])
+        drive = DriveInfo(
+            mountpoint="/Volumes/Foxtrot",
+            drive_letter="",
+            volume_label="Foxtrot",
+            filesystem="apfs",
+            drive_type="Removable",
+            is_removable=True,
+            total_bytes=4_000_000_000_000,
+            used_bytes=1_000_000_000_000,
+            free_bytes=3_000_000_000_000,
+        )
+        row = DriveRowWidget(drive)
+        emitted: list[str] = []
+        row.offload_clicked.connect(emitted.append)
+
+        with mock.patch(
+            "ui.drives_panel.QFileDialog.getExistingDirectory",
+            return_value="/Volumes/Foxtrot/Day02_Interviews",
+        ) as dlg_mock:
+            row.browse_btn.click()
+
+        dlg_mock.assert_called_once()
+        self.assertEqual(dlg_mock.call_args.args[2], "/Volumes/Foxtrot")
+        self.assertEqual(emitted, ["/Volumes/Foxtrot/Day02_Interviews"])
+
+        # Cancelling the dialog emits nothing
+        with mock.patch("ui.drives_panel.QFileDialog.getExistingDirectory", return_value=""):
+            row.browse_btn.click()
+        self.assertEqual(emitted, ["/Volumes/Foxtrot/Day02_Interviews"])
+
+        row.close()
+        app.processEvents()
+
 
 if __name__ == "__main__":
     unittest.main()

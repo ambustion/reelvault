@@ -7,6 +7,7 @@ from typing import List, Optional
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
+    QFileDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -66,13 +67,30 @@ class DriveRowWidget(QFrame):
         layout.addWidget(bar)
 
         btn_row = QHBoxLayout()
+        btn_row.setSpacing(6)
         btn_row.addStretch(1)
-        offload_btn = QPushButton("Offload Drive")
-        offload_btn.setObjectName("PrimaryBtn" if drive.is_removable else "")
-        offload_btn.setFixedHeight(26)
-        offload_btn.clicked.connect(lambda: self.offload_clicked.emit(drive.mountpoint))
-        btn_row.addWidget(offload_btn)
+
+        self.browse_btn = QPushButton("Browse Folder...")
+        self.browse_btn.setFixedHeight(26)
+        self.browse_btn.setToolTip(f"Select a folder starting at {drive.mountpoint} to offload")
+        self.browse_btn.clicked.connect(self._browse_folder)
+        btn_row.addWidget(self.browse_btn)
+
+        self.offload_btn = QPushButton("Offload Drive")
+        self.offload_btn.setObjectName("PrimaryBtn" if drive.is_removable else "")
+        self.offload_btn.setFixedHeight(26)
+        self.offload_btn.clicked.connect(lambda: self.offload_clicked.emit(drive.mountpoint))
+        btn_row.addWidget(self.offload_btn)
         layout.addLayout(btn_row)
+
+    def _browse_folder(self) -> None:
+        folder = QFileDialog.getExistingDirectory(
+            self,
+            f"Select Folder to Offload — {self.drive.display_name}",
+            self.drive.mountpoint,
+        )
+        if folder:
+            self.offload_clicked.emit(folder)
 
     def mouseDoubleClickEvent(self, event):
         self.offload_clicked.emit(self.drive.mountpoint)
